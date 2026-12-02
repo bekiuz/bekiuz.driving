@@ -155,7 +155,7 @@ export function normalizePlayerProfile(value: unknown): PlayerProfile {
       readUpgradeLevel(candidate[key], defaults[key]),
     ]));
     return [car.id, upgrades];
-  })) as PlayerProfile['carUpgrades'];
+  })) as unknown as PlayerProfile['carUpgrades'];
 
   const rawCustomizations = isRecord(source.carCustomizations) ? source.carCustomizations : {};
   const carCustomizations = Object.fromEntries(CARS.map((car) => {
