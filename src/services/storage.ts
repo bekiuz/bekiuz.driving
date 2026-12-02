@@ -5,6 +5,7 @@
 
 import { PlayerProfile, GameSettings } from '../types/game';
 import { CARS } from '../data/cars';
+import { TRACKS } from '../data/tracks';
 
 const PROFILE_KEY = 'bekiuz_drive_profile_v1';
 const SETTINGS_KEY = 'bekiuz_drive_settings_v1';
@@ -89,27 +90,162 @@ export const DEFAULT_SETTINGS: GameSettings = {
   touchControls: 'buttons',
 };
 
+const CAR_IDS = new Set(CARS.map((car) => car.id));
+const TRACK_IDS = new Set(TRACKS.map((track) => track.id));
+const UPGRADE_KEYS = ['engine', 'transmission', 'suspension', 'brakes', 'nitro'] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function cloneDefaultProfile(): PlayerProfile {
+  return JSON.parse(JSON.stringify(DEFAULT_PROFILE)) as PlayerProfile;
+}
+
+function readNonNegativeSafeInteger(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : fallback;
+}
+
+function readNonNegativeFiniteNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : fallback;
+}
+
+function readUpgradeLevel(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 5
+    ? value
+    : fallback;
+}
+
+function readHexColor(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
+    ? value
+    : fallback;
+}
+
+export function normalizePlayerProfile(value: unknown): PlayerProfile {
+  const source = isRecord(value) ? value : {};
+  const rawUnlocked = Array.isArray(source.unlockedCarIds)
+    ? source.unlockedCarIds
+    : DEFAULT_PROFILE.unlockedCarIds;
+  const unlockedCarIds = Array.from(new Set(
+    rawUnlocked.filter((id): id is string => typeof id === 'string' && CAR_IDS.has(id)),
+  ));
+
+  if (!unlockedCarIds.includes(DEFAULT_PROFILE.selectedCarId)) {
+    unlockedCarIds.unshift(DEFAULT_PROFILE.selectedCarId);
+  }
+
+  const requestedCarId = typeof source.selectedCarId === 'string' && CAR_IDS.has(source.selectedCarId)
+    ? source.selectedCarId
+    : DEFAULT_PROFILE.selectedCarId;
+  const selectedCarId = unlockedCarIds.includes(requestedCarId)
+    ? requestedCarId
+    : DEFAULT_PROFILE.selectedCarId;
+
+  const rawUpgrades = isRecord(source.carUpgrades) ? source.carUpgrades : {};
+  const carUpgrades = Object.fromEntries(CARS.map((car) => {
+    const candidate = isRecord(rawUpgrades[car.id]) ? rawUpgrades[car.id] as Record<string, unknown> : {};
+    const defaults = DEFAULT_PROFILE.carUpgrades[car.id];
+    const upgrades = Object.fromEntries(UPGRADE_KEYS.map((key) => [
+      key,
+      readUpgradeLevel(candidate[key], defaults[key]),
+    ]));
+    return [car.id, upgrades];
+  })) as unknown as PlayerProfile['carUpgrades'];
+
+  const rawCustomizations = isRecord(source.carCustomizations) ? source.carCustomizations : {};
+  const carCustomizations = Object.fromEntries(CARS.map((car) => {
+    const candidate = isRecord(rawCustomizations[car.id])
+      ? rawCustomizations[car.id] as Record<string, unknown>
+      : {};
+    const defaults = DEFAULT_PROFILE.carCustomizations[car.id];
+    const finish = candidate.finish === 'gloss' || candidate.finish === 'matte' || candidate.finish === 'metallic'
+      ? candidate.finish
+      : defaults.finish;
+    const neonColor = candidate.neonColor === 'none'
+      ? 'none'
+      : readHexColor(candidate.neonColor, defaults.neonColor);
+
+    return [car.id, {
+      bodyColor: readHexColor(candidate.bodyColor, defaults.bodyColor),
+      secondaryColor: readHexColor(candidate.secondaryColor, defaults.secondaryColor),
+      rimColor: readHexColor(candidate.rimColor, defaults.rimColor),
+      neonColor,
+      finish,
+    }];
+  })) as PlayerProfile['carCustomizations'];
+
+  const bestTrackTimes: Record<string, number> = {};
+  if (isRecord(source.bestTrackTimes)) {
+    for (const [trackId, time] of Object.entries(source.bestTrackTimes)) {
+      if (TRACK_IDS.has(trackId) && typeof time === 'number' && Number.isSafeInteger(time) && time > 0) {
+        bestTrackTimes[trackId] = time;
+      }
+    }
+  }
+
+  return {
+    currency: readNonNegativeSafeInteger(source.currency, DEFAULT_PROFILE.currency),
+    selectedCarId,
+    unlockedCarIds,
+    carUpgrades,
+    carCustomizations,
+    bestTrackTimes,
+    totalRacesFinished: readNonNegativeSafeInteger(source.totalRacesFinished, DEFAULT_PROFILE.totalRacesFinished),
+    totalDriftScore: readNonNegativeFiniteNumber(source.totalDriftScore, DEFAULT_PROFILE.totalDriftScore),
+  };
+}
+
+export function normalizeGameSettings(value: unknown): GameSettings {
+  const source = isRecord(value) ? value : {};
+  const volume = (candidate: unknown, fallback: number) =>
+    typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0 && candidate <= 1
+      ? candidate
+      : fallback;
+  const steeringSensitivity =
+    typeof source.steeringSensitivity === 'number' &&
+    Number.isFinite(source.steeringSensitivity) &&
+    source.steeringSensitivity > 0 &&
+    source.steeringSensitivity <= 5
+      ? source.steeringSensitivity
+      : DEFAULT_SETTINGS.steeringSensitivity;
+
+  return {
+    masterVolume: volume(source.masterVolume, DEFAULT_SETTINGS.masterVolume),
+    engineVolume: volume(source.engineVolume, DEFAULT_SETTINGS.engineVolume),
+    sfxVolume: volume(source.sfxVolume, DEFAULT_SETTINGS.sfxVolume),
+    musicEnabled: typeof source.musicEnabled === 'boolean' ? source.musicEnabled : DEFAULT_SETTINGS.musicEnabled,
+    graphicsQuality: source.graphicsQuality === 'low' || source.graphicsQuality === 'medium' || source.graphicsQuality === 'high'
+      ? source.graphicsQuality
+      : DEFAULT_SETTINGS.graphicsQuality,
+    steeringSensitivity,
+    cameraDistance: source.cameraDistance === 'close' || source.cameraDistance === 'normal' ||
+      source.cameraDistance === 'far' || source.cameraDistance === 'hood'
+      ? source.cameraDistance
+      : DEFAULT_SETTINGS.cameraDistance,
+    touchControls: source.touchControls === 'buttons' || source.touchControls === 'slider'
+      ? source.touchControls
+      : DEFAULT_SETTINGS.touchControls,
+  };
+}
+
 export function loadPlayerProfile(): PlayerProfile {
   try {
     const raw = localStorage.getItem(PROFILE_KEY);
-    if (!raw) return { ...DEFAULT_PROFILE };
-    const parsed = JSON.parse(raw);
-    return {
-      ...DEFAULT_PROFILE,
-      ...parsed,
-      carUpgrades: { ...DEFAULT_PROFILE.carUpgrades, ...(parsed.carUpgrades || {}) },
-      carCustomizations: { ...DEFAULT_PROFILE.carCustomizations, ...(parsed.carCustomizations || {}) },
-      bestTrackTimes: { ...(parsed.bestTrackTimes || {}) },
-    };
+    return raw ? normalizePlayerProfile(JSON.parse(raw)) : cloneDefaultProfile();
   } catch (e) {
     console.warn('[Storage] Error reading profile, using default:', e);
-    return { ...DEFAULT_PROFILE };
+    return cloneDefaultProfile();
   }
 }
 
 export function savePlayerProfile(profile: PlayerProfile): void {
   try {
-    localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+    localStorage.setItem(PROFILE_KEY, JSON.stringify(normalizePlayerProfile(profile)));
   } catch (e) {
     console.warn('[Storage] Error saving profile:', e);
   }
@@ -118,8 +254,7 @@ export function savePlayerProfile(profile: PlayerProfile): void {
 export function loadGameSettings(): GameSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    return raw ? normalizeGameSettings(JSON.parse(raw)) : { ...DEFAULT_SETTINGS };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -127,7 +262,7 @@ export function loadGameSettings(): GameSettings {
 
 export function saveGameSettings(settings: GameSettings): void {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(normalizeGameSettings(settings)));
   } catch (e) {
     console.warn('[Storage] Error saving settings:', e);
   }
